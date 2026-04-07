@@ -1,0 +1,227 @@
+summarizer.py
+import streamlit as st
+from transformers import pipeline
+
+def get_summarizer():
+    if "summarizer" not in st.session_state:
+        with st.spinner("Downloading summarization model (only once)..."):
+            st.session_state.summarizer = pipeline(
+                "summarization",
+                #model="facebook/bart-large-cnn",
+               model="sshleifer/distilbart-cnn-12-6",
+                device=-1   # CPU (safer on Windows)
+            )
+    return st.session_state.summarizer
+
+
+def summarize_text(text, style="plain"):
+    summarizer = get_summarizer()
+
+    summary = summarizer(
+        text,
+        max_length=150,
+        min_length=40,
+        do_sample=False
+    )[0]["summary_text"]
+
+    if style == "plain":
+        return summary
+    elif style == "poem":
+        return f"📜 Poetic Summary:\n{summary}"
+    elif style == "story":
+        return f"📖 Once upon a time… {summary}"
+    return summary
+
+----------------------
+rag.py
+
+import streamlit as st
+from sentence_transformers import SentenceTransformer
+from transformers import pipeline
+import faiss
+import numpy as np
+
+@st.cache_resource
+def load_embedder():
+    return SentenceTransformer(
+        "all-MiniLM-L6-v2",
+        device="cpu"
+    )
+
+@st.cache_resource
+def load_qa_pipeline():
+    return pipeline(
+        "question-answering",
+        model="t5-small"   # ✅ smaller & more stable than t5-base
+    )
+
+class RAGSystem:
+    def __init__(self, documents):
+        self.documents = documents
+
+        self.embedder = load_embedder()
+        self.qa_pipeline = load_qa_pipeline()
+
+        self.embeddings = self.embedder.encode(documents)
+        self.index = faiss.IndexFlatL2(self.embeddings.shape[1])
+        self.index.add(np.array(self.embeddings))
+
+    def query(self, question, k=2):
+        query_embedding = self.embedder.encode([question])
+        _, I = self.index.search(np.array(query_embedding), k)
+
+        retrieved_docs = [self.documents[idx] for idx in I[0]]
+        context = " ".join(retrieved_docs)
+
+        answer = self.qa_pipeline(
+            question=question,
+            context=context
+        )
+        return answer["answer"], retrieved_docs
+----
+app.py
+
+import streamlit as st
+
+from utils.summarizer import summarize_text
+from utils.flashcards import generate_flashcards
+from utils.quiz import generate_quiz
+from utils.rag import RAGSystem
+
+# --------------------------------------------------
+# App Title
+# --------------------------------------------------
+st.set_page_config(page_title="AI Study Assistant", layout="wide")
+st.title("📚 AI Study Assistant (GenAI Project)")
+
+# --------------------------------------------------
+# Input Text
+# --------------------------------------------------
+text_input = st.text_area(
+    "Paste your notes here:",
+    height=200,
+    placeholder="Enter your study notes here..."
+)
+
+# --------------------------------------------------
+# Actions (only run when text is present)
+# --------------------------------------------------
+if text_input.strip():
+
+    st.markdown("## ✍️ Summarization")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        if st.button("Summarize (Plain)"):
+            with st.spinner("Summarizing..."):
+                st.write(summarize_text(text_input, style="plain"))
+
+    with col2:
+        if st.button("Summarize (Poem)"):
+            with st.spinner("Summarizing as poem..."):
+                st.write(summarize_text(text_input, style="poem"))
+
+    with col3:
+        if st.button("Summarize (Story)"):
+            with st.spinner("Summarizing as story..."):
+                st.write(summarize_text(text_input, style="story"))
+
+    # --------------------------------------------------
+    # Flashcards
+    # --------------------------------------------------
+    st.markdown("## 🧠 Flashcards")
+
+    if st.button("Generate Flashcards"):
+        flashcards = generate_flashcards(text_input)
+
+        for card in flashcards:
+            st.write(f"**Q:** {card['question']}")
+            st.write(f"**A:** {card['answer']}")
+            st.markdown("---")
+
+    # --------------------------------------------------
+    # Quiz
+    # --------------------------------------------------
+    st.markdown("## 📝 Quiz")
+
+    if st.button("Generate Quiz"):
+        quiz = generate_quiz(text_input)
+
+        for q in quiz:
+            st.write(f"**Q:** {q['question']}")
+            for opt in q["options"]:
+                st.write(f"- {opt}")
+            st.write(f"✅ **Correct Answer:** {q['answer']}")
+            st.markdown("---")
+
+    # --------------------------------------------------
+    # RAG Q&A
+    # --------------------------------------------------
+    st.markdown("## 🤖 Ask Questions (RAG)")
+
+    question = st.text_input(
+        "Ask a question about your notes:",
+        placeholder="Example: What is the main idea?"
+    )
+
+    if st.button("Ask with RAG"):
+        with st.spinner("Building knowledge base..."):
+            rag_system = RAGSystem(text_input.split("."))
+
+        with st.spinner("Generating answer..."):
+            answer, docs = rag_system.query(question)
+
+        st.subheader("✅ Answer")
+        st.write(answer)
+
+        st.subheader("📄 Retrieved Context")
+        for d in docs:
+            st.write(f"- {d}")
+
+else:
+    st.info("👆 Please paste some notes above to get started.")
+
+-----
+flashcards.py
+
+def generate_flashcards(text):
+    sentences = text.split('.')
+    flashcards = []
+    for i, s in enumerate(sentences[:5]):
+        if s.strip():
+            flashcards.append({"question": f"What is point {i+1}?", "answer": s.strip()})
+    return flashcards
+----
+quiz.py
+import random
+
+def generate_quiz(text):
+    sentences = [s.strip() for s in text.split('.') if s.strip()]
+    quiz = []
+    for i, s in enumerate(sentences[:3]):
+        options = [s, "Random fact", "Incorrect answer", "Another wrong answer"]
+        random.shuffle(options)
+        quiz.append({"question": f"What does point {i+1} say?", "options": options, "answer": s})
+    return quiz
+
+----
+python -m venv venv ( idane vere version)
+venv\Scripts\activate
+pip install -r requirements.txt
+
+python -m pip install --upgrade pip
+
+---
+AI Study Assistant
+Summarization: Upload lecture notes → get concise summaries.
+Flashcard Generator: Automatically create Q&A flashcards for revision.
+Quiz Maker: Generate multiple-choice questions from notes.
+Chat Mode: Ask questions about your notes and get answers.
+RAG: Connect to a local knowledge base (e.g., Wikipedia dump) for factual answers.
+
+Python
+Hugging Face Transformers (models like BART, T5, DistilBERT)
+Streamlit (for interactive UI)
+FAISS (for retrieval if you add RAG)
+SQLite (optional, for storing notes/flashcards)
